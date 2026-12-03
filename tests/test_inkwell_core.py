@@ -288,7 +288,101 @@ def test_parse_roles():
     assert core.parse_roles(" scene, portrait ,,") == ["scene", "portrait"]
 
 
+def test_seamless_latent_pad():
+    assert core.seamless_latent_pad(64, 8, 128) == 8  # SD / Wan VAE
+    assert core.seamless_latent_pad(64, 16, 64) == 4  # Qwen 2.1 / MiniMax H3
+    assert core.seamless_latent_pad(40, 8, 128) == 4  # 5 cells -> even
+    assert core.seamless_latent_pad(1, 8, 128) == 2  # never below 2
+    assert core.seamless_latent_pad(512, 8, 20) == 10  # at most half the axis
+    assert core.seamless_latent_pad(512, 8, 6) == 2  # half of 6 is 3 -> even
+    assert core.seamless_latent_pad(64, 8, 3) == 0  # too short to wrap
+
+
+def test_split_sizes():
+    assert core.split_sizes(128, 4) == [32, 32, 32, 32]
+    assert core.split_sizes(10, 4) == [3, 3, 2, 2]
+    assert core.split_sizes(64, 1) == [64]
+    assert core.split_sizes(3, 8) == [1, 1, 1]  # never an empty cell
+
+
+def test_nine_slice_parts():
+    assert core.nine_slice_parts(64, 128, 128, 8) == (16, 32, 16)  # 512 px, 128 px borders, 8x VAE
+    assert core.nine_slice_parts(32, 128, 64, 16) == (8, 20, 4)  # 16x VAE
+    assert core.nine_slice_parts(64, 100, 0, 8) == (12, 52, 0)  # rounded down to whole cells
+    assert core.nine_slice_parts(512, 96, 96, 1) == (96, 320, 96)  # pixel units for the preview
+    assert core.nine_slice_parts(16, 64, 64, 8) is None  # nothing left in the middle
+
+
+def test_parse_hex_color():
+    assert core.parse_hex_color("#000000") == (0.0, 0.0, 0.0)
+    assert core.parse_hex_color("ff8000") == (1.0, 128 / 255, 0.0)
+    assert core.parse_hex_color("#fff") == (1.0, 1.0, 1.0)
+    with pytest.raises(ValueError):
+        core.parse_hex_color("black")
+
+
 def test_core_imports_no_torch_or_comfy():
     src = open(core.__file__, encoding="utf-8").read()
     assert "import torch" not in src
     assert "folder_paths" not in src and "import comfy" not in src
+
+
+# --- chroma leftovers after background removal --------------------------------
+
+
+def _cutout(key=(0, 255, 0)):
+    """A 40x40 cut-out: a red-brown figure in the middle, the backdrop clear around it, one backdrop blob the
+    remover kept inside the figure, and a key-tinted edge."""
+    src = np.zeros((40, 40, 3), np.uint8)
+    src[:] = key
+    src[10:30, 10:30] = (150, 60, 40)
+    rgba = np.zeros((40, 40, 4), np.uint8)
+    rgba[..., :3] = src
+    rgba[10:30, 10:30, 3] = 255
+    rgba[18:22, 18:22, :3] = (20, 200, 30)  # shaded backdrop kept between two tassels
+    rgba[10, 10:30, :3] = (120, 170, 60)    # edge pixels with the key bleeding in
+    return src, rgba
+
+
+def test_backdrop_key_reads_a_chroma_border_and_ignores_a_neutral_one():
+    src, rgba = _cutout()
+    assert core.backdrop_key(src, rgba[..., 3]) == (0, 255, 0)
+    grey = src.copy()
+    grey[rgba[..., 3] == 0] = (226, 226, 226)
+    assert core.backdrop_key(grey, rgba[..., 3]) is None
+
+
+def test_chroma_leftovers_go_clear_and_the_edge_is_despilled():
+    src, rgba = _cutout()
+    out = core.clean_chroma_leftovers(rgba, core.backdrop_key(src, rgba[..., 3]))
+    assert (out[18:22, 18:22, 3] == 0).all()                  # the kept backdrop blob
+    assert (out[14, 14] == rgba[14, 14]).all()                # the figure itself is untouched
+    edge = out[10, 20].astype(int)
+    assert edge[3] == 255 and edge[1] <= max(edge[0], edge[2])  # green taken off the edge, still opaque
+
+
+def test_magenta_backdrop_keeps_a_red_figure():
+    key = (255, 0, 255)
+    src, rgba = _cutout(key)
+    rgba[18:22, 18:22, :3] = (230, 20, 220)
+    out = core.clean_chroma_leftovers(rgba, core.backdrop_key(src, rgba[..., 3]))
+    assert (out[18:22, 18:22, 3] == 0).all()
+    assert (out[14, 14] == rgba[14, 14]).all()                # red-brown: red high, blue low, not magenta
+
+
+def test_no_key_changes_nothing():
+    src, rgba = _cutout()
+    assert core.clean_chroma_leftovers(rgba, None) is rgba
+
+
+def test_a_subject_wearing_the_key_colour_is_left_as_cut():
+    # Neon-lime soles drawn on a green screen: the backdrop and the costume cannot be told apart.
+    src = np.zeros((80, 80, 3), np.uint8)
+    src[:] = (0, 255, 0)
+    rgba = np.zeros((80, 80, 4), np.uint8)
+    rgba[..., :3] = src
+    rgba[10:70, 10:70, :3] = (40, 40, 48)
+    rgba[10:70, 10:70, 3] = 255
+    rgba[35:45, 30:50, :3] = (180, 255, 50)  # lime, well inside the figure
+    out = core.clean_chroma_leftovers(rgba, core.backdrop_key(src, rgba[..., 3]))
+    assert out is rgba

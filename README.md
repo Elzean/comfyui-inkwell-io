@@ -2,8 +2,9 @@
 
 ComfyUI nodes for driving a graph from your own program through the ComfyUI API.
 
-I wrote these for [Inkwell](https://store.steampowered.com/app/1914280/), a game that generates
-its scenes and characters with ComfyUI, but nothing in them is specific to Inkwell. Your app
+I wrote these for [Inkwell Infinity](https://store.steampowered.com/app/1914280/), a local-first
+AI storytelling sandbox for Windows that generates its scenes, characters and textures with
+ComfyUI. Nothing in the nodes is specific to Inkwell Infinity, though. Your app
 looks the nodes up by `class_type` (and extras by their `key` widget) instead of by node title,
 so renaming a node in ComfyUI doesn't break anything. The graph's wiring also tells the app
 which inputs it actually uses.
@@ -23,7 +24,13 @@ The pack has:
   `present = false`, so the prompt still runs where an empty `LoadImage` would fail;
 - an output node that can remove the background, trim to the subject and save PNG or lossless
   WebP, keeping the workflow metadata;
-- a loader that opens PNG, WebP or JPEG from a path (`InkwellLoadImageFromPath`).
+- a loader that opens PNG, WebP or JPEG from a path (`InkwellLoadImageFromPath`);
+- seamless tiling for textures and tile sheets, and 9-slice UI frames: each a model patch, a matching VAE decode and a
+  preview that repeats each tile so you can check the seams. They work with SD, SDXL, Flux,
+  Krea 2, Qwen-Image and MiniMax H3, including sheets where every cell tiles on its own.
+
+If the pack is useful to you, [Inkwell Infinity on Patreon](https://www.patreon.com/c/JulienTonsuso)
+is where supporters get the newest builds of the app these nodes were written for.
 
 ## Install
 
@@ -32,7 +39,7 @@ From ComfyUI-Manager or the Comfy Registry, search for "Inkwell IO".
 By hand: clone this repo into `ComfyUI/custom_nodes/`, run `pip install -r requirements.txt`
 with ComfyUI's Python, and restart ComfyUI.
 
-If you use the Inkwell app, don't install it here as well. Inkwell installs and updates its own
+If you use Inkwell Infinity, don't install the pack here as well. The app installs and updates its own
 copy in `custom_nodes/inkwell_io`, and two copies of the pack register the same node classes.
 
 The one dependency is [transparent-background](https://github.com/plemeri/transparent-background)
@@ -119,11 +126,17 @@ is over 2048; with the defaults it becomes 1536×2048.
 
 ### InkwellImages (at most one per graph)
 
-<img src="docs/images/inkwell_images.webp" width="240" alt="Inkwell Images node: an image and a present output for each of ten slots, then mask and mask_present; one path widget per slot">
+`image`, `image_2` … `image_10` (IMAGE) and `mask` (MASK) are optional sockets, so the node has
+no text boxes.
 
-The `image`, `image_2` … `image_10` and `mask` widgets hold file paths and can be left empty.
-A path can be absolute, relative to ComfyUI's input folder, or written as `name.png [input]`.
-Only filled-in paths are loaded, and a path that doesn't exist is an error.
+An app fills a slot by writing a file path into that input of the API graph. ComfyUI only
+type-checks literal INT/FLOAT/STRING/BOOLEAN values, so a path in an IMAGE socket is accepted. A
+path can be absolute, relative to ComfyUI's input folder, or written as `name.png [input]`, and a
+path that doesn't exist is an error.
+
+To test a graph by hand, wire a Load Image (or any IMAGE / MASK) into a slot: a connected image is
+used as it is, with `present = True`. Disconnect it before you export the graph, or it replaces the
+path the app sends. A slot with nothing set gives the placeholder.
 
 | # | Output | Type |
 |---|---|---|
@@ -147,7 +160,7 @@ from the brightness otherwise (white is masked).
 | Input | Type | Notes |
 |---|---|---|
 | `images` | IMAGE | |
-| `remove_bg` | BOOLEAN | Removes the background with transparent-background (InSPyReNet). The model is loaded the first time this is on and kept afterwards |
+| `remove_bg` | BOOLEAN | Removes the background with transparent-background (InSPyReNet). The model is loaded the first time this is on and kept afterwards. When the picture's border is a chroma-key colour (green, magenta), what the remover kept of it (between tassels and strands) is cleared and its colour cast is taken off pixels within 10 px of the cut; a grey or white backdrop is left as the remover cut it |
 | `trim` | BOOLEAN | Crops to the visible part of the image. Fully opaque or fully transparent images are left alone |
 | `filename_prefix` | STRING | Default `Inkwell` |
 | `folder` | STRING | Subfolder of ComfyUI's output folder. Absolute paths and `..` are rejected |
@@ -186,6 +199,145 @@ An empty path gives the placeholder image and `present = false`.
 
 Contract graphs should use `InkwellImages` or `InkwellImage` instead.
 
+### InkwellSeamlessTiling, InkwellSeamlessDecode and InkwellTilePreview
+
+For textures and tilesets that have to repeat without a visible seam.
+
+`InkwellSeamlessTiling` goes between the model loader (and any LoRAs) and the sampler. At each
+step it pads the latent with its own opposite edges, runs the model, and crops the result back,
+so every border is denoised knowing what is across the seam. Widgets: `padding` (pixels of the
+far edge each border sees; 128 by default, which suits a single 2048 px texture), `tile_x` and
+`tile_y`. The padding is converted to latent cells using the model's own latent format
+(8× for SD, SDXL and Krea 2, 16× for Qwen-Image 2.1 and MiniMax H3), and it works with both
+4-D and 5-D latents. Decode with `InkwellSeamlessDecode` (below): a plain VAE Decode
+leaves a line at the edges.
+
+`shift_each_step` (on by default) moves each tile's content by a different amount at every
+step and moves it back after. Without it, models and LoRAs that like to draw a frame or darker
+rim at the canvas edge build that rim into the tile's edges, and the grid shows when it repeats.
+The shift is exact: a step's result is the same as without it, apart from where the edge falls.
+
+Keep `padding` small: about 1/16 of the tile's side (16 px for a 256 px tile). More padding
+fills the model's canvas with copies of the tile and the picture gets muddier; at a quarter of
+the side it breaks up.
+
+Krea 2 is handled differently (since 1.7.2). It can't take a padded latent: every token copied
+into the padding is in its canvas twice, and Krea fills both copies with colourful noise, a band
+`padding` wide on each side of every seam (a frame around a single texture, or a moving line
+with `shift_each_step`). For Krea 2 the latent is no longer padded. Instead, the node patches
+its attention so each cell's border tokens see the cell's opposite edge as their neighbours: up
+to `padding` px across the seam, with no token doubled. Every `padding` works, and more costs
+only a little attention time, so the 1/16 rule doesn't apply. `shift_each_step` and
+`grid_x` / `grid_y` work as before. Cell sizes must be an even number of latent cells (so a
+multiple of 16 px); otherwise the node falls back to padding the latent.
+
+For a tile sheet, set the optional `grid_x` / `grid_y` to its layout (for example 4 × 4). Each
+cell then tiles on its own, not with its neighbours. At every step the sheet is spread out so
+each cell is surrounded by its own opposite edges, the model runs on the whole spread-out sheet
+(so the tiles share one style), and the borders are cut away again. The canvas the model sees
+grows by `2 × padding` per cell. Pick a size that divides evenly, such as 1024 × 1024 for
+4 × 4 (256 px tiles).
+
+`InkwellSeamlessDecode` replaces VAE Decode after a seamless sample. Give it the same
+`tile_x` / `tile_y` and `grid_x` / `grid_y`. It pads the latent with its own opposite edges (per
+cell for a sheet) before decoding and cuts the extra pixels away. A plain decode can't see
+across the seam and leaves a line there, about ten times stronger than a normal step between
+neighbouring pixels in my tests. This one leaves none. `padding` (64 px by default) is how
+much of the far edge is decoded with each border. Outputs IMAGE (0), like VAE Decode.
+
+`InkwellTilePreview` takes an IMAGE and shows it repeated `tiles_x` × `tiles_y` times (3 × 3
+by default). `half_offset` moves each tile by half first so the seams cross its middle. With
+`grid_x` / `grid_y` set like on the tiling node, every cell of the sheet is repeated on its own,
+with `gap` pixels between cells. It also outputs the result as IMAGE (0).
+
+#### Recipe: a sheet of 16 textures with Krea 2
+
+What I use for a 4 × 4 sheet of pixel-art textures with Krea 2 Turbo (8 steps, CFG 1) and a
+pixel-art LoRA:
+
+| Node | Settings |
+|---|---|
+| Empty latent | 1024 × 1024 |
+| `InkwellSeamlessTiling` | `padding` 16, `grid_x` 4, `grid_y` 4, `shift_each_step` on |
+| `InkwellSeamlessDecode` (instead of VAE Decode) | `grid_x` 4, `grid_y` 4 |
+| `InkwellTilePreview` | `grid_x` 4, `grid_y` 4, `tiles_x` 2, `tiles_y` 2 |
+
+Describe the sheet row by row and ask for no frames, since Krea likes to draw a border around
+a "tile":
+
+```
+pixelart, a game texture atlas: a 4 by 4 grid of 16 square seamless texture tiles placed edge
+to edge, each tile a different material filling its whole square, no borders, no frames, no
+gaps, no labels, no text, flat even lighting from above, no shadows, detailed high resolution
+pixel art. Row 1: grey cobblestone street; lush green grass with tiny wildflowers; packed brown
+dirt road with pebbles; orange and red fallen autumn leaves. Row 2: ... Row 3: ... Row 4: ...
+```
+
+Krea 2 kept all 16 in order in my tests. Turn off any prompt rewriting step, or it will reorder
+the rows. Even, small-scale subjects ("calm water with small even ripples") repeat better than
+ones with one big feature, which shows up as a pattern once tiled.
+
+### InkwellNineSlice, InkwellNineSliceDecode and InkwellNineSlicePreview
+
+9-slice frames and panels: dialogue boxes, buttons, window borders and anything else that has to
+stretch to any size. The four corners are drawn once and stay put, the top and bottom edges
+repeat sideways, the left and right edges repeat up and down, and the middle repeats both ways.
+
+All three take the border widths `slice_left`, `slice_right`, `slice_top` and `slice_bottom`
+(pixels, multiples of 16, 96 by default). Use the same values on all three.
+
+`InkwellNineSlice` goes between the model loader (and LoRAs) and the sampler.
+
+- On alternate steps it rolls the middle band by half its size within itself. On those steps the
+  middle's end meets its own start inside the band, so the model makes that join seamless; on the
+  others the corners sit next to the real edges. Nothing is copied onto the canvas, so a step
+  costs the same as without the patch. (Doubling the middle on the canvas was tried first: it broke
+  large plain middles on Krea 2.)
+- `repeat_x` / `repeat_y` choose which directions repeat.
+- `margin` (16 px by default) and `margin_color` (`#000000`) keep a band of plain colour around the
+  canvas at every step, noised to the step's level like the kept part of an inpaint, and drop it
+  afterwards. Models tend to draw a frame a little larger than the picture, so its outer edge or a
+  corner ornament gets cut off, most often at the top and bottom. With the margin the model sees
+  where the picture ends and finishes the frame inside it. Connect the VAE when `margin` is above 0;
+  it turns the colour into a latent.
+
+What the margin did on Krea 2 (512 × 512, four seeds per setting):
+
+| `margin` | Result |
+|---|---|
+| 0 | Corner ornaments and the outer rail often cut at the top and bottom |
+| 16 | Corners and edges complete. The frame comes out slightly thinner, and a thin line of the margin colour can show along the outer edge |
+| 32 | Complete but clearly thinner frames |
+| 64 | Much thinner; a dark frame on a dark panel disappeared entirely |
+
+Pick a `margin_color` close to whatever will sit around the panel in your UI, since a thin line
+of it can end up in the outer pixels.
+
+`InkwellNineSliceDecode` replaces VAE Decode. It decodes the middle twice side by side and
+averages the two copies, so the decoder sees both the "middle | middle" join and the real borders.
+
+`InkwellNineSlicePreview` draws the panel stretched: corners once, the middle column repeated
+`repeat_x` times and the middle row `repeat_y` times. Cut-off borders and visible joins both show
+up there.
+
+In my tests the step across a repeat join was about twice a normal step between neighbouring
+pixels, against about five times without the patch. That's invisible at normal size, but not as
+exact as texture tiling.
+
+Prompt the frame to be about as thick as the slices, keep the inside plain, and ask for the
+border to be complete:
+
+```
+pixelart, a game UI dialogue box panel seen straight on, an ornate carved dark wooden frame
+running along all four edges of the image, the frame about one fifth of the image thick,
+decorated brass corner pieces fully inside the image, plain aged parchment paper filling the
+whole inside, the parchment even and empty, no text, flat even lighting, no shadows
+```
+
+With a 512 px image, "one fifth" is about 100 px, so slices of 96 hold the whole frame. If the
+frame comes out much thinner than the slices, the inner part of each border is plain middle and
+repeats fine; if it comes out thicker, part of the frame spills into the repeating area.
+
 ### Extras
 
 <img src="docs/images/inkwell_extras.webp" width="600" alt="The four extras: Inkwell Text keyed positive_outfit, Inkwell Toggle keyed same_size_as_input, Inkwell Number keyed steps, Inkwell Image keyed openpose">
@@ -214,6 +366,15 @@ checkpoint, CLIP and KSampler with placeholder settings, then Output.
   `NODE_DISPLAY_NAME_MAPPINGS`.
 - `tests/` has the pytest suite. Run `python -m pytest tests`. It only needs numpy, Pillow and
   pytest (no GPU, torch or ComfyUI).
+
+## Support
+
+The pack is free and MIT-licensed. It comes out of the work on
+[Inkwell Infinity](https://store.steampowered.com/app/1914280/), where it drives every picture
+the game makes. If you'd like to help that work, you can back it on
+[Patreon](https://www.patreon.com/c/JulienTonsuso); supporters get the newest builds first.
+Bugs and ideas for the nodes go to the
+[issue tracker](https://github.com/Elzean/comfyui-inkwell-io/issues).
 
 ## Licence
 

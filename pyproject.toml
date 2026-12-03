@@ -1,8 +1,8 @@
 [project]
 name = "comfyui-inkwell-io"
-description = "Nodes that let an app drive a ComfyUI graph through a stable contract: typed inputs found by class and key, optional image slots that never crash, and one output node with background removal, trim and lossless WebP."
+description = "Nodes that let an app drive a ComfyUI graph through a stable contract (typed inputs found by class and key, optional image slots that never crash, one output node with background removal, trim and lossless WebP), plus seamless tiling for textures, tile sheets and 9-slice frames that works with SD, SDXL, Flux, Krea 2, Qwen-Image and MiniMax H3. Made for Inkwell Infinity."
 # Keep equal to __version__ in __init__.py (tests/test_pack_metadata.py checks).
-version = "1.1.0"
+version = "1.7.2"
 license = { file = "LICENSE" }
 readme = "README.md"
 requires-python = ">=3.10"
