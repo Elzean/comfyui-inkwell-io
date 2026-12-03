@@ -34,8 +34,6 @@ is where supporters get the newest builds of the app these nodes were written fo
 
 ## Install
 
-From ComfyUI-Manager or the Comfy Registry, search for "Inkwell IO".
-
 By hand: clone this repo into `ComfyUI/custom_nodes/`, run `pip install -r requirements.txt`
 with ComfyUI's Python, and restart ComfyUI.
 
