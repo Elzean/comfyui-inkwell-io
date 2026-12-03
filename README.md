@@ -201,6 +201,24 @@ Contract graphs should use `InkwellImages` or `InkwellImage` instead.
 
 For textures and tilesets that have to repeat without a visible seam.
 
+![Inkwell Seamless Tiling patching the model before KSampler, and Inkwell Seamless Decode in place of VAE Decode after it](docs/images/inkwell_seamless_tiling.webp)
+
+The three go around an ordinary sampler:
+
+```
+model loader → LoRAs → InkwellSeamlessTiling → KSampler → InkwellSeamlessDecode → InkwellTilePreview
+                                                              ↑ vae
+```
+
+Give all three the same `tile_x` / `tile_y` and `grid_x` / `grid_y`. In the graph above they come
+from shared integer nodes so they can't drift apart.
+
+| Node | Inputs and widgets | Output |
+|---|---|---|
+| `InkwellSeamlessTiling` | `model`; `padding` (INT, 128, 8–1024, step 8); `tile_x`, `tile_y` (BOOLEAN, on); `grid_x`, `grid_y` (INT, 1, 1–16); `shift_each_step` (BOOLEAN, on) | 0 MODEL |
+| `InkwellSeamlessDecode` | `samples`, `vae`; `padding` (INT, 64, 8–1024, step 8); `tile_x`, `tile_y`; `grid_x`, `grid_y` | 0 IMAGE |
+| `InkwellTilePreview` | `image`; `tiles_x`, `tiles_y` (INT, 3, 1–8); `half_offset` (BOOLEAN, off); `grid_x`, `grid_y`; `gap` (INT, 8, 0–64) | 0 IMAGE `tiled`, plus a preview in the node |
+
 `InkwellSeamlessTiling` goes between the model loader (and any LoRAs) and the sampler. At each
 step it pads the latent with its own opposite edges, runs the model, and crops the result back,
 so every border is denoised knowing what is across the seam. Widgets: `padding` (pixels of the
@@ -243,10 +261,24 @@ across the seam and leaves a line there, about ten times stronger than a normal 
 neighbouring pixels in my tests. This one leaves none. `padding` (64 px by default) is how
 much of the far edge is decoded with each border. Outputs IMAGE (0), like VAE Decode.
 
+<img src="docs/images/inkwell_tile_preview.webp" width="240" align="right" alt="Inkwell Tile Preview node: tiles_x 2, tiles_y 2, half_offset on, grid_x and grid_y connected, gap 8, showing a wooden plank texture repeated">
+
 `InkwellTilePreview` takes an IMAGE and shows it repeated `tiles_x` × `tiles_y` times (3 × 3
-by default). `half_offset` moves each tile by half first so the seams cross its middle. With
-`grid_x` / `grid_y` set like on the tiling node, every cell of the sheet is repeated on its own,
-with `gap` pixels between cells. It also outputs the result as IMAGE (0).
+by default). With `grid_x` / `grid_y` set like on the tiling node, every cell of the sheet is
+repeated on its own, with `gap` pixels between cells (filled dark grey). It also outputs the
+result as IMAGE (0), so you can save it or pass it on.
+
+`half_offset` moves each tile by half its width and height before repeating it, so the tile's
+own seam crosses its middle. That's the classic seam check, and it's what to use with
+`tiles_x` / `tiles_y` at 1: a seam the eye skips at the edge of a picture is easy to spot in
+the centre. With 2 or more copies it makes little difference: the repeated pattern is the same,
+only shifted by half a tile, because the seams already sit between the copies.
+
+<br clear="right">
+
+Checking a result: look for a line or a change of brightness where copies meet, and for one
+big feature (a dark patch, a large stone) that turns into an obvious grid when repeated. The
+first is a seam the decode should have fixed; the second is the prompt.
 
 #### Recipe: a sheet of 16 textures with Krea 2
 
@@ -281,8 +313,46 @@ ones with one big feature, which shows up as a pattern once tiled.
 stretch to any size. The four corners are drawn once and stay put, the top and bottom edges
 repeat sideways, the left and right edges repeat up and down, and the middle repeats both ways.
 
+```
+┌───────┬──────────────────┬───────┐
+│  TL   │    top  <->      │  TR   │  <- slice_top tall
+├───────┼──────────────────┼───────┤
+│ left  │                  │ right │
+│  ^    │  middle <-> ^ v  │  ^    │
+│  v    │                  │  v    │
+├───────┼──────────────────┼───────┤
+│  BL   │   bottom <->     │  BR   │  <- slice_bottom tall
+└───────┴──────────────────┴───────┘
+ slice_left                 slice_right
+   wide                        wide
+```
+
+![Inkwell Nine Slice Decode feeding Inkwell Nine Slice Preview, which shows a 512 × 512 parchment frame stretched to 1152 × 832 with the corners intact](docs/images/inkwell_nine_slice.webp)
+
+Above: a 512 × 512 frame (bottom preview) and the same frame stretched to 1152 × 832 by the
+preview node, middle column × 3 and middle row × 2. The corner flourishes stay whole and the
+repeated edges show no joins.
+
+The wiring is the same as for tiling:
+
+```
+model loader → LoRAs → InkwellNineSlice → KSampler → InkwellNineSliceDecode → InkwellNineSlicePreview
+                          ↑ vae (for the margin)          ↑ vae
+```
+
 All three take the border widths `slice_left`, `slice_right`, `slice_top` and `slice_bottom`
-(pixels, multiples of 16, 96 by default). Use the same values on all three.
+(INT, pixels, multiples of 16, 96 by default, 0–4096). Use the same values on all three.
+
+| Node | Other inputs and widgets | Output |
+|---|---|---|
+| `InkwellNineSlice` | `model`; `repeat_x`, `repeat_y` (BOOLEAN, on); `margin` (INT, 16, 0–512, step 16); `margin_color` (STRING, `#000000`); `vae` (optional, needed when `margin` is above 0) | 0 MODEL |
+| `InkwellNineSliceDecode` | `samples`, `vae`; `repeat_x`, `repeat_y` (BOOLEAN, on) | 0 IMAGE, the frame at the size it was sampled |
+| `InkwellNineSlicePreview` | `image`; `repeat_x` (INT, 3, 1–8), `repeat_y` (INT, 2, 1–8) | 0 IMAGE `stretched`, plus a preview in the node |
+
+Note that `repeat_x` / `repeat_y` are switches on the patch and the decode (which directions
+repeat) but counts on the preview (how many copies of the middle to draw).
+
+The image to save is the decode's output, not the preview's: your UI does the stretching.
 
 `InkwellNineSlice` goes between the model loader (and LoRAs) and the sampler.
 
@@ -335,6 +405,29 @@ whole inside, the parchment even and empty, no text, flat even lighting, no shad
 With a 512 px image, "one fifth" is about 100 px, so slices of 96 hold the whole frame. If the
 frame comes out much thinner than the slices, the inner part of each border is plain middle and
 repeats fine; if it comes out thicker, part of the frame spills into the repeating area.
+
+#### Recipe: a window frame with Krea 2
+
+The settings I use for frames like the parchment one above, with Krea 2 Turbo and no LoRA:
+
+| Node | Settings |
+|---|---|
+| Empty latent | 512 × 512 |
+| KSampler | 8 steps, CFG 1, `euler`, `simple` |
+| `InkwellNineSlice` | slices 96, `repeat_x` / `repeat_y` on, `margin` 32, `margin_color` `#000000`, VAE connected |
+| `InkwellNineSliceDecode` (instead of VAE Decode) | slices 96, `repeat_x` / `repeat_y` on |
+| `InkwellNineSlicePreview` | slices 96, `repeat_x` 3, `repeat_y` 2 |
+
+```
+2D game UI asset, a single rectangular RPG spellbook window frame viewed straight-on. Ornate
+dark gold and wood filigree border with distinct corner flourishes. Inside the frame is a
+completely blank, smooth, cream-colored parchment background with subtle paper texture. Crisp
+high-resolution 16-bit pixel art style, classic SNES JRPG aesthetic, flat even lighting, no
+text, no icons, no 3D perspective.
+```
+
+A `margin` of 32 trades a slightly thinner frame for corners that are never cut; drop it to 16
+if you want the frame heavier.
 
 ### Extras
 
