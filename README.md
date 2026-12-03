@@ -2,7 +2,7 @@
 
 ComfyUI nodes for driving a graph from your own program through the ComfyUI API.
 
-I wrote these for [Inkwell Infinity](https://store.steampowered.com/app/1914280/), a local-first
+I wrote these for [Inkwell Infinity]([https://store.steampowered.com/app/1914280/](https://www.patreon.com/cw/JulienTonsuso)), a local-first
 AI storytelling sandbox for Windows that generates its scenes, characters and textures with
 ComfyUI. Nothing in the nodes is specific to Inkwell Infinity, though. Your app
 looks the nodes up by `class_type` (and extras by their `key` widget) instead of by node title,
